@@ -690,17 +690,22 @@ async function route(request, env) {
     }
 
     return sendJson(request, data, 200, config);
-  } catch (error) {
+} catch (error) {
+    console.error("API ERROR:", {
+        name: error?.name,
+        message: error?.message,
+        stack: error?.stack,
+        path: url.pathname
+    });
+
     const status = error instanceof ApiError ? error.status : 500;
-    const message = error instanceof ApiError
-      ? error.message
-      : "Internal Server Error";
 
-    // Keep implementation details out of public responses.
-    return sendJson(request, { detail: message }, status, config);
-  }
+    return sendJson(request, {
+        detail: error?.message || "Internal Server Error",
+        error: error?.name || "Error"
+    }, status, config);
 }
-
+  
 export default {
   async fetch(request, env) {
     return route(request, env);
