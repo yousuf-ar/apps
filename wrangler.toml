@@ -1,8 +1,0 @@
-name = "apkmody-api"
-main = "src/entry.py"
-compatibility_date = "2025-11-01"
-compatibility_flags = ["python_workers"]
-
-[vars]
-CACHE_TTL = "120"
-ALLOW_ORIGINS = "*"
