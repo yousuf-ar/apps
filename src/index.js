@@ -265,45 +265,90 @@ function sizeMatch(value) {
   return String(value || "").match(/(\d+(?:\.\d+)?\s*(?:KB|MB|GB))/i)?.[1] || null;
 }
 
+// A small stack-based HTML reader for the nested elements used by APKMODY's
+// download list. Regex-only block extraction cannot handle nested <div>s.
+function parseHtmlTree(html) {
+  const root = { tag: '#root', attrs: '', children: [], parent: null };
+  const stack = [root];
+  const voidTags = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
+  const tokenRe = /<!--[\s\S]*?-->|<![^>]*>|<\?[\s\S]*?\?>|<\/?[a-zA-Z][^>]*>|[^<]+/g;
+  let token;
+  while ((token = tokenRe.exec(String(html || '')))) {
+    const raw = token[0];
+    if (raw.startsWith('<!--') || raw.startsWith('<!') || raw.startsWith('<?')) continue;
+    if (raw.startsWith('</')) {
+      const name = raw.slice(2).match(/^\s*([\w:-]+)/)?.[1]?.toLowerCase();
+      if (!name) continue;
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (stack[i].tag === name) { stack.length = i; break; }
+      }
+      continue;
+    }
+    if (raw.startsWith('<')) {
+      const name = raw.slice(1).match(/^\s*([\w:-]+)/)?.[1]?.toLowerCase();
+      if (!name) continue;
+      const nameMatch = raw.slice(1).match(/^\s*[\w:-]+/);
+      if (!nameMatch) continue;
+      const attrs = raw.slice(1 + nameMatch[0].length, raw.length - 1);
+      const node = { tag: name, attrs, children: [], parent: stack[stack.length - 1] };
+      node.parent.children.push(node);
+      if (!voidTags.has(name) && !/\/\s*>$/.test(raw)) stack.push(node);
+      continue;
+    }
+    stack[stack.length - 1].children.push({ tag: '#text', text: raw, children: [], parent: stack[stack.length - 1] });
+  }
+  return root;
+}
+
+function nodeAttr(node, name) { return attr(node?.attrs || '', name); }
+function nodeHasClass(node, name) { return (nodeAttr(node, 'class') || '').split(/\s+/).includes(name); }
+function descendants(node, predicate, out = []) {
+  for (const child of node?.children || []) {
+    if (child.tag !== '#text' && predicate(child)) out.push(child);
+    if (child.children?.length) descendants(child, predicate, out);
+  }
+  return out;
+}
+function nodeText(node) {
+  if (!node) return '';
+  if (node.tag === '#text') return node.text || '';
+  return (node.children || []).map(nodeText).join(' ');
+}
+function firstNode(node, predicate) { return descendants(node, predicate, [])[0] || null; }
+
 function parseVersions(html) {
-  const main = firstBlock(html, "div", /\bid\s*=\s*["']main-download-list["']/i);
-  const source = main ? main.inner : html;
-  const listBlocks = allBlocks(source, "div").filter((b) => hasClass(b.opening, "download-list"));
-  const container = listBlocks[0]?.inner || source;
-
-  const rows = [
-    ...allBlocks(container, "details"),
-    ...allBlocks(container, "a").filter((b) => attr(b.opening, "href")),
-  ];
-
+  const tree = parseHtmlTree(html);
+  const main = firstNode(tree, (n) => nodeAttr(n, 'id') === 'main-download-list') || tree;
+  const lists = descendants(main, (n) => nodeHasClass(n, 'download-list'));
+  const list = lists[0] || main;
+  // Match BeautifulSoup's `.download-list > details, .download-list > a[href]`.
+  const rows = (list.children || []).filter((n) =>
+    n.tag === 'details' || (n.tag === 'a' && !!nodeAttr(n, 'href'))
+  );
   const seen = new Set();
   const output = [];
 
   for (const row of rows) {
-    const href = attr(row.opening, "href") ||
-      attr(firstTag(row.inner, "a", /\/download\//i) || "", "href") || "";
+    let href = nodeAttr(row, 'href') || '';
+    if (row.tag === 'details') {
+      const anchor = firstNode(row, (n) => n.tag === 'a' && /\/download\//i.test(nodeAttr(n, 'href') || ''));
+      href = nodeAttr(anchor, 'href') || '';
+    }
     const match = href.match(/\/(apps|games)\/([^/?#]+)\/download\/(\d+)(?:[/?#]|$)/i);
     if (!match) continue;
-
     const index = Number(match[3]);
     if (seen.has(index)) continue;
     seen.add(index);
 
-    const item = firstBlock(row.inner, "div", /\bclass\s*=\s*["'][^"']*\bdownload-item\b/i);
-    const itemHtml = item?.full || row.inner;
-    const nameBlock = firstBlock(itemHtml, "div", /\bclass\s*=\s*["'][^"']*\bdownload-item-name\b/i);
-    const labelTag = firstTag(nameBlock?.inner || itemHtml, "span", /\bclass\s*=\s*["'][^"']*\bcolor__blue\b/i);
-    const label = labelTag
-      ? textOf((nameBlock?.inner || itemHtml).match(new RegExp(`<span\\b[^>]*${(attr(labelTag, "class") || "").split(/\s+/)[0]}[^>]*>([\\s\\S]*?)<\\/span>`, "i"))?.[1] || "")
-      : "";
-
-    const buttonBlock = firstBlock(itemHtml, "a", /\bclass\s*=\s*["'][^"']*\bbutton\b/i);
-    const size = sizeMatch(textOf(buttonBlock?.inner || itemHtml));
-    const noteBlock = firstBlock(itemHtml, "div", /\bclass\s*=\s*["'][^"']*\bdownload-item-note\b/i);
-    const tags = allBlocks(itemHtml, "span")
-      .filter((b) => hasClass(b.opening, "app-tag"))
-      .map((b) => textOf(b.inner));
-
+    const item = firstNode(row, (n) => nodeHasClass(n, 'download-item')) || row;
+    const name = firstNode(item, (n) => n.tag === 'div' && nodeHasClass(n, 'download-item-name')) || item;
+    const labelNode = firstNode(name, (n) => n.tag === 'span' && nodeHasClass(n, 'color__blue'));
+    const label = textOf(nodeText(labelNode));
+    const button = firstNode(item, (n) => n.tag === 'a' && nodeHasClass(n, 'button')) || row;
+    const size = sizeMatch(textOf(nodeText(button)));
+    const note = firstNode(item, (n) => nodeHasClass(n, 'download-item-note'));
+    const tags = descendants(item, (n) => n.tag === 'span' && nodeHasClass(n, 'app-tag'))
+      .map((n) => textOf(nodeText(n))).filter(Boolean);
     const versionMatch = label.match(/\bv([\w.-]+)$/i);
 
     output.push({
@@ -312,11 +357,10 @@ function parseVersions(html) {
       version: versionMatch?.[1] || null,
       tags,
       size,
-      note: noteBlock ? textOf(noteBlock.inner) : null,
+      note: note ? textOf(nodeText(note)) : null,
       page_url: href,
     });
   }
-
   return output.sort((a, b) => a.index - b.index);
 }
 
