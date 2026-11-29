@@ -1,0 +1,8 @@
+# wrangler.toml
+name = "apkmody-api"
+main = "src/entry.py"
+compatibility_date = "2025-11-01"
+
+[vars]
+CACHE_TTL = "120"
+ALLOW_ORIGINS = "*"
