@@ -704,7 +704,7 @@ async function route(request, env) {
         detail: error?.message || "Internal Server Error",
         error: error?.name || "Error"
     }, status, config);
-}
+}}
   
 export default {
   async fetch(request, env) {
