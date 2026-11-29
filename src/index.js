@@ -459,10 +459,13 @@ async function handleSearch(url, config) {
   const path = `/search/${encodeURIComponent(q)}` + (page > 1 ? `/page/${page}` : "");
   const html = await fetchHtml(path, config);
 
-  const titleBlock = firstBlock(html, "div", /\bclass\s*=\s*["'][^"']*\btop-nav__title\b/i);
-  if (!titleBlock || !/search/i.test(textOf(titleBlock.inner))) {
-    throw new ApiError(502, `unexpected page for ${path}`);
-  }
+  // Do not require .top-nav__title to be a DIV (the source site's
+  // markup can use a heading or another element). More importantly, do
+  // not reject the page before checking the actual result links.
+  const titleMatch = html.match(
+    /<([a-z][\w:-]*)\b(?=[^>]*\bclass\s*=\s*["'][^"']*\btop-nav__title\b)[^>]*>([\s\S]*?)<\/\1\s*>/i
+  );
+  const pageTitle = titleMatch ? textOf(titleMatch[2]) : "";
 
   const results = [];
   const articles = allBlocks(html, "article")
@@ -511,6 +514,12 @@ async function handleSearch(url, config) {
       version,
       features: parts.find((x) => x !== `v${version}`) || null,
     });
+  }
+
+  // A missing title is not itself an error. If there are no results either,
+  // distinguish a likely challenge/error page from a valid empty result page.
+  if (!pageTitle && results.length === 0 && /cloudflare|captcha|verify you are human|access denied|just a moment/i.test(textOf(html).slice(0, 2500))) {
+    throw new ApiError(502, "upstream returned an anti-bot or access-denied page");
   }
 
   const pagination = allBlocks(html, "a")
