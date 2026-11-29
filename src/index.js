@@ -379,7 +379,7 @@ function parseApp(html, slug, kind, config) {
   return {
     slug,
     kind,
-    name: h1Span ? textOf(h1Span.match(/>([\s\S]*)</)?.[1] || "") : (h1 ? textOf(h1.inner) : slug),
+    name: h1Span ? textOf(h1Span.inner) : (h1 ? textOf(h1.inner) : slug),
     title: h1 ? textOf(h1.inner) : slug,
     url: `${config.base}/${kind}/${slug}`,
     icon: iconTag ? attr(iconTag, "src") : null,
@@ -690,22 +690,17 @@ async function route(request, env) {
     }
 
     return sendJson(request, data, 200, config);
-} catch (error) {
-    console.error("API ERROR:", {
-        name: error?.name,
-        message: error?.message,
-        stack: error?.stack,
-        path: url.pathname
-    });
-
+  } catch (error) {
     const status = error instanceof ApiError ? error.status : 500;
+    const message = error instanceof ApiError
+      ? error.message
+      : "Internal Server Error";
 
-    return sendJson(request, {
-        detail: error?.message || "Internal Server Error",
-        error: error?.name || "Error"
-    }, status, config);
-}}
-  
+    // Keep implementation details out of public responses.
+    return sendJson(request, { detail: message }, status, config);
+  }
+}
+
 export default {
   async fetch(request, env) {
     return route(request, env);
